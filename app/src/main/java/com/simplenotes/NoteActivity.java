@@ -63,11 +63,11 @@ public class NoteActivity extends AppCompatActivity {
     private Integer pendingTextColor = null;
     private Integer pendingHighlightColor = null;
     private boolean isTyping = false; // Prevent recursion
-    private boolean isLoading = false; // [NEW] Prevent applying sticky styles during load
+    private boolean isLoading = false; // Prevent applying sticky styles during load
 
     // Rich Text Toolbar
     private ImageButton btnBold, btnItalic, btnUnderline, btnTextColor, btnBackendColor;
-    private int manualOverridePosition = -1; // [NEW] Track where user manually toggled styles
+    private int manualOverridePosition = -1; // Track where user manually toggled styles
 
     // Refer To State
     private String pendingReferToReference;
@@ -76,6 +76,10 @@ public class NoteActivity extends AppCompatActivity {
     // Text Watcher State
     private int lastChangeStart = 0;
     private int lastChangeCount = 0;
+
+    // Debounced styling — prevents running heavy regex on every single keystroke
+    private final android.os.Handler stylingHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable stylingRunnable = this::applyStyling;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -214,6 +218,10 @@ public class NoteActivity extends AppCompatActivity {
                     applyPendingStyles(lastChangeStart, lastChangeCount);
                     lastChangeCount = 0; // Reset
                 }
+
+                // Debounce re-styling: wait 300ms after typing stops before running regex
+                stylingHandler.removeCallbacks(stylingRunnable);
+                stylingHandler.postDelayed(stylingRunnable, 300);
             }
         });
     }
@@ -1134,13 +1142,8 @@ public class NoteActivity extends AppCompatActivity {
 
     private void showHighlightPickerLogic() {
         if (hasSelection()) {
-            // Use current selection
-            int start = editTextContent.getSelectionStart();
-            int end = editTextContent.getSelectionEnd();
             showHighlightColorPicker(null);
         } else {
-            // Sticky Mode
-            // Show picker to SET pending color
             showStickyHighlightPicker();
         }
     }
@@ -1391,6 +1394,7 @@ public class NoteActivity extends AppCompatActivity {
                     int len = editTextContent.length();
                     editTextContent.setSelection(Math.min(selectionStart, len), Math.min(selectionEnd, len));
                 } catch (Exception e) {
+                    android.util.Log.w("NoteActivity", "Could not restore cursor after migration", e);
                 }
                 applyStyling();
                 return;
@@ -1483,9 +1487,9 @@ public class NoteActivity extends AppCompatActivity {
                             highlightMatcher.start(2),
                             highlightMatcher.end(2),
                             Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
-
                 }
             } catch (Exception e) {
+                android.util.Log.w("NoteActivity", "Error applying highlight span", e);
             }
         }
     }
@@ -1499,102 +1503,13 @@ public class NoteActivity extends AppCompatActivity {
         super.onResume();
         loadSettings();
 
-        // [FIX] Restore JSON state if available (better than View state restoration)
-        // This handles rotation where we saved exact editor state (including markers)
-        if (currentNote != null && currentNote.getContent() != null &&
-                com.simplenotes.utils.RichTextUtils.isJson(currentNote.getContent()) &&
-                !isNewNote) {
-            // Only restore if we have valid content and it looks like our JSON
-            // But wait, if we are 'New Note' but rotated, isNewNote might be true?
-            // Ideally we just check if editText is empty or if we trust the bundle more.
-            // Actually, onRestoreInstanceState happens before this. EditText might already
-            // have text (restored poorly).
-            // Let's FORCE restore from currentNote if it's in memory.
-
-            // However, we don't want to overwrite user typing if onResume is called from
-            // backgrounding?
-            // onResume is called often. We only want to do this ONCE after rotation.
-            // Usually rotation -> onCreate (with bundle) -> onResume.
-            // We can rely on a flag or just check if the content differs significantly?
-            // Or simpler: The user approved plan said "onResume".
-            // But 'currentNote' is the Source of Truth from the Intent/Bundle.
-            // If I edit text, pause, resume... 'currentNote' might be stale compared to
-            // 'editText'.
-            // We must be careful.
-            // saveNote() updates currentNote in ON PAUSE.
-            // So if we pause -> resume, currentNote has the LATEST saved state.
-            // if we rotate -> pause(save) -> destroy -> create -> restore bundle -> resume.
-
-            // BUT, saveNote() strips markers!
-            // So currentNote has CLEAN text.
-            // If we restore CLEAN text in onResume, we LOSE markers.
-            // We want the text from onSaveInstanceState (which I will modify to KEEP
-            // markers).
-            // onSaveInstanceState puts it in the BUNDLE.
-            // onCreate unpacks Bundle into 'currentNote'.
-            // So 'currentNote' in onCreate has the DIRTY text (from onSaveInstanceState).
-            // So restoring it is correct.
-
-            // BUT wait... saveNote() is called in onPause(), which happens BEFORE
-            // onSaveInstanceState (sometimes) or concurrently?
-            // Lifecycle: onPause -> onStop -> onSaveInstanceState.
-            // NoteActivity onPause calls saveNote(). saveNote() STRIPS markers and updates
-            // currentNote.
-            // So currentNote is CLEANED in onPause.
-            // Then onSaveInstanceState uses currentNote (or EditText?).
-            // If onSaveInstanceState uses 'editTextContent.getText()', it gets DIRTY text.
-            // It saves DIRTY text to Bundle 'currentNote'.
-            // onCreate restores Bundle 'currentNote' (DIRTY).
-            // So 'currentNote' is DIRTY in onCreate.
-
-            // ISSUE: saveNote() runs in onPause.
-            // If we verify that currentNote IS DIRTY?
-            // Code:
-            // if (currentNote != null) ...
-
-            // Let's just safeguard: if EditText is empty? No, rotation restores text via
-            // ViewState.
-            // We want to OVERWRITE ViewState.
-
-            // Let's allow overwrite always in onCreate?
-            // But the plan said "onResume/onRestore".
-            // Let's do it in onCreate or a post-create.
-            // onResume is safe place to ensure views are ready.
-            // We need a flag "stateRestoredFromBundle"?
-            // Or just do it in onResume if currentNote is set?
-            // Problem: onResume is called when coming back from Settings.
-            // If I type "Hello", go to Settings, come back...
-            // onPause saved "Hello". currentNote = "Hello".
-            // onResume restores "Hello".
-            // Safe.
-
-            // What if I type "Hello World", DON'T pause (impossible?), rotate.
-            // Pause -> save "Hello World" (Clean).
-            // SaveInstance -> save "Hello World" (Dirty/Raw from Editor).
-            // Create -> currentNote = "Hello World" (Dirty).
-            // Resume -> Restore "Hello World" (Dirty).
-            // Correct.
-        }
-
-        // Using a flag to ensure we only restore ONCE per Activity creation (prevent
-        // overwriting typing if onResume called later?)
-        // Actually, onResume is start of interaction.
-        // If I am typing, I am Resumed. Simple.
-        // If I go to home and back, onPause -> onResume.
-        // Restoration is fine.
-
-        // Implementation:
+        // Restore exact JSON state (including hidden markers) from currentNote.
+        // currentNote is populated from onSaveInstanceState on rotation,
+        // so this correctly restores verse/highlight markers that would be lost
+        // if we relied on Android's default View state restoration (which uses HTML).
         if (currentNote != null && editTextContent != null) {
             String jsonContent = currentNote.getContent();
             if (com.simplenotes.utils.RichTextUtils.isJson(jsonContent)) {
-                // Check if editor already matches? (To avoid cursor jump)
-                // Or just force it.
-                // Ideally we check if it's different.
-                // But for rotation fix, we Force.
-
-                // [FIX] We need to avoid infinite loop with TextWatcher?
-                // setText triggers watcher.
-                // We have isLoading flag!
                 isLoading = true;
                 try {
                     android.text.Spannable restored = com.simplenotes.utils.RichTextUtils.fromJson(jsonContent);
@@ -1626,13 +1541,17 @@ public class NoteActivity extends AppCompatActivity {
         }
     }
 
-    // [MOVED] saveNote kept as is?
-    // No, I need to output saveNote below since I am replacing the block including
-    // onPause/saveNote
     @Override
     protected void onPause() {
         super.onPause();
         saveNote();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        // Cancel any pending debounced styling to avoid callbacks on a dead Activity
+        stylingHandler.removeCallbacks(stylingRunnable);
     }
 
     private void saveNote() {

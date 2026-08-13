@@ -5,15 +5,22 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
 import androidx.annotation.NonNull;
+import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 public class NotesAdapter extends RecyclerView.Adapter<NotesAdapter.NoteViewHolder> {
-    private List<Note> notes;
+
+    // Static to avoid creating a new instance per list item scroll
+    private static final SimpleDateFormat DATE_FORMAT =
+            new SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.getDefault());
+
+    private final List<Note> notes;
     private OnNoteClickListener onNoteClickListener;
     private OnNoteActionListener onNoteActionListener;
 
@@ -33,7 +40,7 @@ public class NotesAdapter extends RecyclerView.Adapter<NotesAdapter.NoteViewHold
     }
 
     public NotesAdapter(List<Note> notes) {
-        this.notes = notes != null ? notes : new ArrayList<>();
+        this.notes = notes != null ? new ArrayList<>(notes) : new ArrayList<>();
     }
 
     public void setOnNoteClickListener(OnNoteClickListener listener) {
@@ -44,12 +51,16 @@ public class NotesAdapter extends RecyclerView.Adapter<NotesAdapter.NoteViewHold
         this.onNoteActionListener = listener;
     }
 
+    /**
+     * Updates the list using DiffUtil for smooth, efficient animations
+     * instead of notifyDataSetChanged() which redraws everything.
+     */
     public void updateNotes(List<Note> newNotes) {
+        if (newNotes == null) newNotes = new ArrayList<>();
+        DiffUtil.DiffResult diffResult = DiffUtil.calculateDiff(new NotesDiffCallback(this.notes, newNotes));
         this.notes.clear();
-        if (newNotes != null) {
-            this.notes.addAll(newNotes);
-        }
-        notifyDataSetChanged();
+        this.notes.addAll(newNotes);
+        diffResult.dispatchUpdatesTo(this);
     }
 
     @NonNull
@@ -61,8 +72,7 @@ public class NotesAdapter extends RecyclerView.Adapter<NotesAdapter.NoteViewHold
 
     @Override
     public void onBindViewHolder(@NonNull NoteViewHolder holder, int position) {
-        Note note = notes.get(position);
-        holder.bind(note);
+        holder.bind(notes.get(position));
     }
 
     @Override
@@ -71,11 +81,11 @@ public class NotesAdapter extends RecyclerView.Adapter<NotesAdapter.NoteViewHold
     }
 
     class NoteViewHolder extends RecyclerView.ViewHolder {
-        private TextView textViewTitle;
-        private TextView textViewContent;
-        private TextView textViewTimestamp;
-        private android.widget.ImageView imageViewPin;
-        private android.widget.ImageButton buttonMore;
+        private final TextView textViewTitle;
+        private final TextView textViewContent;
+        private final TextView textViewTimestamp;
+        private final android.widget.ImageView imageViewPin;
+        private final android.widget.ImageButton buttonMore;
 
         public NoteViewHolder(@NonNull View itemView) {
             super(itemView);
@@ -86,8 +96,9 @@ public class NotesAdapter extends RecyclerView.Adapter<NotesAdapter.NoteViewHold
             buttonMore = itemView.findViewById(R.id.buttonMore);
 
             itemView.setOnClickListener(v -> {
-                if (onNoteClickListener != null && getAdapterPosition() != RecyclerView.NO_POSITION) {
-                    onNoteClickListener.onNoteClick(notes.get(getAdapterPosition()));
+                int pos = getAdapterPosition();
+                if (onNoteClickListener != null && pos != RecyclerView.NO_POSITION && pos < notes.size()) {
+                    onNoteClickListener.onNoteClick(notes.get(pos));
                 }
             });
 
@@ -106,9 +117,7 @@ public class NotesAdapter extends RecyclerView.Adapter<NotesAdapter.NoteViewHold
             popup.getMenu().add(0, 3, 0, "Delete");
 
             popup.setOnMenuItemClickListener(item -> {
-                if (onNoteActionListener == null)
-                    return false;
-
+                if (onNoteActionListener == null) return false;
                 switch (item.getItemId()) {
                     case 1:
                         onNoteActionListener.onAction(note, note.isPinned() ? Action.UNPIN : Action.PIN);
@@ -127,38 +136,75 @@ public class NotesAdapter extends RecyclerView.Adapter<NotesAdapter.NoteViewHold
         }
 
         public void bind(Note note) {
-            if (note == null)
-                return;
+            if (note == null) return;
 
             String title = note.getTitle();
-            textViewTitle.setText(title == null || title.isEmpty() ? "Untitled" : title);
+            textViewTitle.setText((title == null || title.isEmpty()) ? "Untitled" : title);
 
             String content = note.getContent();
             if (content == null || content.isEmpty()) {
                 textViewContent.setText("No content");
-            } else {
-                if (content != null && content.trim().startsWith("{")) {
-                    // [FIX] JSON format: Extract raw text for preview
-                    try {
-                        org.json.JSONObject json = new org.json.JSONObject(content);
-                        textViewContent.setText(json.optString("text", ""));
-                    } catch (Exception e) {
-                        textViewContent.setText("Error parsing note");
-                    }
-                } else {
-                    CharSequence styledText = android.text.Html.fromHtml(content,
-                            android.text.Html.FROM_HTML_MODE_LEGACY);
-                    // Strip persistence markers (\u200C{digits} and \u200D) for the preview
-                    String cleanText = styledText.toString().replaceAll("\u200C(\\{\\d+\\})?|\u200D", "");
-                    textViewContent.setText(cleanText);
+            } else if (content.trim().startsWith("{")) {
+                // JSON format: extract plain text for preview
+                try {
+                    org.json.JSONObject json = new org.json.JSONObject(content);
+                    String preview = json.optString("text", "");
+                    // Strip any lingering invisible markers from preview
+                    preview = preview.replaceAll("\u200C(\\{\\d+\\})?|\u200D|\u200B", "").trim();
+                    textViewContent.setText(preview.isEmpty() ? "No content" : preview);
+                } catch (Exception e) {
+                    android.util.Log.w("NotesAdapter", "Failed to parse note JSON for preview", e);
+                    textViewContent.setText("No content");
                 }
+            } else {
+                // Legacy HTML or plain text
+                CharSequence styledText = android.text.Html.fromHtml(content,
+                        android.text.Html.FROM_HTML_MODE_LEGACY);
+                String cleanText = styledText.toString()
+                        .replaceAll("\u200C(\\{\\d+\\})?|\u200D|\u200B", "").trim();
+                textViewContent.setText(cleanText.isEmpty() ? "No content" : cleanText);
             }
 
-            SimpleDateFormat dateFormat = new SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.getDefault());
-            String formattedDate = dateFormat.format(new Date(note.getTimestamp()));
-            textViewTimestamp.setText(formattedDate);
-
+            textViewTimestamp.setText(DATE_FORMAT.format(new Date(note.getTimestamp())));
             imageViewPin.setVisibility(note.isPinned() ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    // ─── DiffUtil Callback ────────────────────────────────────────────────────
+
+    private static class NotesDiffCallback extends DiffUtil.Callback {
+        private final List<Note> oldList;
+        private final List<Note> newList;
+
+        NotesDiffCallback(List<Note> oldList, List<Note> newList) {
+            this.oldList = oldList;
+            this.newList = newList;
+        }
+
+        @Override
+        public int getOldListSize() {
+            return oldList.size();
+        }
+
+        @Override
+        public int getNewListSize() {
+            return newList.size();
+        }
+
+        @Override
+        public boolean areItemsTheSame(int oldPos, int newPos) {
+            // Notes are "the same item" if they share the same DB id
+            return oldList.get(oldPos).getId() == newList.get(newPos).getId();
+        }
+
+        @Override
+        public boolean areContentsTheSame(int oldPos, int newPos) {
+            Note o = oldList.get(oldPos);
+            Note n = newList.get(newPos);
+            return o.getTimestamp() == n.getTimestamp()
+                    && o.isPinned() == n.isPinned()
+                    && Objects.equals(o.getTitle(), n.getTitle())
+                    && Objects.equals(o.getContent(), n.getContent());
         }
     }
 }

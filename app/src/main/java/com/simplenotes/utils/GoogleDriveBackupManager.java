@@ -8,6 +8,7 @@ import com.google.android.gms.auth.api.signin.GoogleSignInClient;
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions;
 import com.google.android.gms.common.api.Scope;
 import com.google.api.client.http.javanet.NetHttpTransport;
+import com.google.api.client.googleapis.javanet.GoogleNetHttpTransport;
 import com.google.api.client.googleapis.extensions.android.gms.auth.GoogleAccountCredential;
 import com.google.api.client.http.ByteArrayContent;
 import com.google.api.client.json.gson.GsonFactory;
@@ -179,13 +180,20 @@ public class GoogleDriveBackupManager {
                     return;
                 }
 
-                // 4. Upsert notes into Room DB
-                for (Note note : restoredNotes) {
-                    AppDatabase.getDatabase(context).noteDao().insert(note);
+                // 4. Merge notes into Room DB with timestamp-based conflict resolution:
+                //    Only restore a note if it is NEWER than the existing local version.
+                int count = 0;
+                for (Note restoredNote : restoredNotes) {
+                    // Look for an existing note with the same id
+                    Note existing = AppDatabase.getDatabase(context).noteDao().getNoteById(restoredNote.getId());
+                    if (existing == null || restoredNote.getTimestamp() > existing.getTimestamp()) {
+                        AppDatabase.getDatabase(context).noteDao().insert(restoredNote);
+                        count++;
+                    }
                 }
 
-                int count = restoredNotes.size();
-                AppExecutors.getInstance().mainThread().execute(() -> callback.onSuccess(count));
+                final int finalCount = count;
+                AppExecutors.getInstance().mainThread().execute(() -> callback.onSuccess(finalCount));
 
             } catch (Exception e) {
                 e.printStackTrace();
