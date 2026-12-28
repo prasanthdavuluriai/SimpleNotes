@@ -5,17 +5,25 @@
 # For more details, see
 #   http://developer.android.com/guide/developing/tools/proguard.html
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve Room entities and database classes
+-keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Entity class * { *; }
+-dontwarn androidx.room.paging.**
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Preserve Gson / Retrofit / OkHttp model classes used for serialization
+-keepattributes Signature, *Annotation*, EnclosingMethod, InnerClasses
+-keep class com.simplenotes.Note { *; }
+-keep class com.simplenotes.api.BibleResponse { *; }
+-keep class com.simplenotes.api.BibleResponse$* { *; }
+-keepclassmembers class com.simplenotes.api.BibleDownloader$* { <fields>; }
+-dontwarn okhttp3.**
+-dontwarn retrofit2.**
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Google API client & Drive API
+-keepattributes *Annotation*
+-keepclassmembers class * {
+    @com.google.api.client.util.Key <fields>;
+}
+-dontwarn com.google.api.**
+-dontwarn com.google.common.**
+-dontwarn org.apache.http.**

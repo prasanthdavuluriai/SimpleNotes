@@ -1,6 +1,5 @@
 package com.simplenotes;
 
-import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.drawable.GradientDrawable;
@@ -54,7 +53,6 @@ public class SettingsActivity extends AppCompatActivity {
     private int textColorIndex = 0;
     private int magicColorIndex = 0;
 
-    private int[] highlightColors;
     private int[] textColors;
 
     private ActivityResultLauncher<Intent> driveSignInLauncher;
@@ -96,15 +94,6 @@ public class SettingsActivity extends AppCompatActivity {
     }
 
     private void initColors() {
-        highlightColors = new int[] {
-                ContextCompat.getColor(this, R.color.highlight_gold),
-                ContextCompat.getColor(this, R.color.highlight_blue),
-                ContextCompat.getColor(this, R.color.highlight_green),
-                ContextCompat.getColor(this, R.color.highlight_pink),
-                ContextCompat.getColor(this, R.color.highlight_purple),
-                ContextCompat.getColor(this, R.color.highlight_peach)
-        };
-
         textColors = new int[] {
                 ContextCompat.getColor(this, R.color.text_black),
                 ContextCompat.getColor(this, R.color.text_grey),

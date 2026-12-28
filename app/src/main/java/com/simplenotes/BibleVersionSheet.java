@@ -2,7 +2,6 @@ package com.simplenotes;
 
 import android.os.Bundle;
 import android.view.LayoutInflater;
-import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.PopupMenu;
@@ -126,7 +125,12 @@ public class BibleVersionSheet extends BottomSheetDialogFragment {
         @Override
         public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
             BibleVersion version = versions.get(position);
-            holder.textName.setText(version.getName());
+            boolean supportsOffline = BibleDownloader.isVersionSupported(version.getId());
+            if (!version.isDownloaded() && !supportsOffline) {
+                holder.textName.setText(version.getName() + " (Online only)");
+            } else {
+                holder.textName.setText(version.getName());
+            }
 
             if (version.isDownloaded()) {
                 holder.iconDownloaded.setVisibility(View.VISIBLE);
