@@ -75,7 +75,7 @@ public class SettingsActivity extends AppCompatActivity {
         driveSignInLauncher = registerForActivityResult(
                 new ActivityResultContracts.StartActivityForResult(),
                 result -> {
-                    if (result.getResultCode() == RESULT_OK && result.getData() != null) {
+                    if (result.getData() != null) {
                         Task<GoogleSignInAccount> task = GoogleSignIn.getSignedInAccountFromIntent(result.getData());
                         try {
                             GoogleSignInAccount account = task.getResult(ApiException.class);
@@ -83,10 +83,24 @@ public class SettingsActivity extends AppCompatActivity {
                                 Toast.makeText(this, "Connected: " + account.getEmail(), Toast.LENGTH_SHORT).show();
                             }
                         } catch (ApiException e) {
-                            Toast.makeText(this, "Sign in failed: " + e.getStatusCode(), Toast.LENGTH_SHORT).show();
+                            int code = e.getStatusCode();
+                            android.util.Log.w("SettingsActivity",
+                                    "Google Sign-In failed (code=" + code + ", package=" + getPackageName() + ")", e);
+                            String message;
+                            if (code == 10) {
+                                message = "Sign in failed (code 10: OAuth package/SHA-1 mismatch for " + getPackageName() + ")";
+                            } else if (code == 12501) {
+                                message = "Google Sign-In canceled";
+                            } else if (code == 12500) {
+                                message = "Sign in failed (code 12500: check Google Cloud OAuth consent/test users)";
+                            } else {
+                                message = "Sign in failed (code " + code + ")";
+                            }
+                            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
                         }
                     } else {
-                        Toast.makeText(this, "Google Sign-In canceled", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "Google Sign-In canceled (resultCode=" + result.getResultCode() + ")",
+                                Toast.LENGTH_SHORT).show();
                     }
                     updateDriveUI();
                 }
