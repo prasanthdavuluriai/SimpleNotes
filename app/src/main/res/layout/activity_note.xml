@@ -131,7 +131,7 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:layout_marginBottom="24dp"
+        android:layout_marginBottom="8dp"
         android:hint="@string/note_content"
         android:theme="@style/WhiteCursorTheme"
         app:expandedHintEnabled="false"
@@ -155,5 +155,26 @@
             android:textCursorDrawable="@drawable/cursor_thick_white" />
 
     </com.google.android.material.textfield.TextInputLayout>
+
+    <!-- Bottom Photo Capture Bar -->
+    <LinearLayout
+        android:id="@+id/layoutBottomActions"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="end|center_vertical"
+        android:paddingTop="4dp">
+
+        <ImageButton
+            android:id="@+id/btnCapturePhoto"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:src="@drawable/ic_camera"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Add Photo"
+            android:tooltipText="Add Photo"
+            app:tint="@color/bible_gold" />
+
+    </LinearLayout>
 
 </LinearLayout>

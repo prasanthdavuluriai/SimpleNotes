@@ -1,6 +1,10 @@
 package com.simplenotes.utils;
 
+import android.content.Context;
+import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.text.Spannable;
 import android.text.SpannableString;
 import android.text.SpannableStringBuilder;
@@ -8,6 +12,7 @@ import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
 import android.text.style.UnderlineSpan;
+import com.simplenotes.NoteImageSpan;
 import com.simplenotes.RoundedHighlighterSpan;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -22,8 +27,12 @@ public class RichTextUtils {
     private static final String TYPE_UNDERLINE = "underline";
     private static final String TYPE_COLOR = "color";
     private static final String TYPE_HIGHLIGHT = "highlight";
+    private static final String TYPE_IMAGE = "image";
 
     public static String toJson(Spanned text) {
+        if (text == null) {
+            return "";
+        }
         try {
             JSONObject json = new JSONObject();
             json.put(KEY_TEXT, text.toString());
@@ -99,6 +108,17 @@ public class RichTextUtils {
                 spansArray.put(spanJson);
             }
 
+            // Inline Images
+            NoteImageSpan[] imageSpans = text.getSpans(0, text.length(), NoteImageSpan.class);
+            for (NoteImageSpan span : imageSpans) {
+                JSONObject spanJson = new JSONObject();
+                spanJson.put("type", TYPE_IMAGE);
+                spanJson.put("start", text.getSpanStart(span));
+                spanJson.put("end", text.getSpanEnd(span));
+                spanJson.put("value", span.getRelativePath());
+                spansArray.put(spanJson);
+            }
+
             json.put(KEY_SPANS, spansArray);
             return json.toString();
 
@@ -109,8 +129,19 @@ public class RichTextUtils {
     }
 
     public static Spannable fromJson(String jsonString) {
+        return fromJson(jsonString, null);
+    }
+
+    public static Spannable fromJson(String jsonString, Context context) {
         if (jsonString == null)
             return new SpannableString("");
+
+        int maxImageWidthPx = 720;
+        if (context != null) {
+            int screenW = context.getResources().getDisplayMetrics().widthPixels;
+            float density = context.getResources().getDisplayMetrics().density;
+            maxImageWidthPx = Math.max(240, screenW - Math.round(96f * density));
+        }
 
         try {
             JSONObject json = new JSONObject(jsonString);
@@ -142,6 +173,22 @@ public class RichTextUtils {
                         spanObj = new ForegroundColorSpan(spanJson.optInt("value"));
                     } else if (TYPE_HIGHLIGHT.equals(type)) {
                         spanObj = new RoundedHighlighterSpan(spanJson.optInt("value"), 12f);
+                    } else if (TYPE_IMAGE.equals(type)) {
+                        String relativePath = spanJson.optString("value", "");
+                        if (!relativePath.isEmpty()) {
+                            Drawable drawable;
+                            if (context != null) {
+                                // Never decode images on the main thread; return cached bitmap or lightweight placeholder
+                                drawable = ImageStorageUtils.getCachedDrawableForEditor(context, relativePath, maxImageWidthPx);
+                                if (drawable == null) {
+                                    drawable = ImageStorageUtils.createLoadingPlaceholderDrawable(maxImageWidthPx);
+                                }
+                            } else {
+                                drawable = new ColorDrawable(Color.TRANSPARENT);
+                                drawable.setBounds(0, 0, 1, 1);
+                            }
+                            spanObj = new NoteImageSpan(drawable, relativePath);
+                        }
                     }
 
                     if (spanObj != null) {

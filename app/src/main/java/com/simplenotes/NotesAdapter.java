@@ -149,8 +149,10 @@ public class NotesAdapter extends RecyclerView.Adapter<NotesAdapter.NoteViewHold
                 try {
                     org.json.JSONObject json = new org.json.JSONObject(content);
                     String preview = json.optString("text", "");
-                    // Strip any lingering invisible markers from preview
-                    preview = preview.replaceAll("\u200C(\\{\\d+\\})?|\u200D|\u200B", "").trim();
+                    // Strip any lingering invisible markers and label inline photos for preview
+                    preview = preview.replaceAll("\u200C(\\{\\d+\\})?|\u200D|\u200B", "")
+                            .replace("\uFFFC", "[Photo]")
+                            .trim();
                     textViewContent.setText(preview.isEmpty() ? "No content" : preview);
                 } catch (Exception e) {
                     android.util.Log.w("NotesAdapter", "Failed to parse note JSON for preview", e);
@@ -161,7 +163,9 @@ public class NotesAdapter extends RecyclerView.Adapter<NotesAdapter.NoteViewHold
                 CharSequence styledText = android.text.Html.fromHtml(content,
                         android.text.Html.FROM_HTML_MODE_LEGACY);
                 String cleanText = styledText.toString()
-                        .replaceAll("\u200C(\\{\\d+\\})?|\u200D|\u200B", "").trim();
+                        .replaceAll("\u200C(\\{\\d+\\})?|\u200D|\u200B", "")
+                        .replace("\uFFFC", "[Photo]")
+                        .trim();
                 textViewContent.setText(cleanText.isEmpty() ? "No content" : cleanText);
             }
 

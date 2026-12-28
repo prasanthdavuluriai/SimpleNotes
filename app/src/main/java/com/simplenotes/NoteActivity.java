@@ -27,7 +27,20 @@ import android.text.Spanned;
 import android.widget.ImageButton;
 import android.widget.HorizontalScrollView;
 import android.app.AlertDialog;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.drawable.Drawable;
+import android.net.Uri;
+import android.view.MotionEvent;
+import android.widget.ImageView;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.content.FileProvider;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
+import com.google.android.material.button.MaterialButton;
+import com.simplenotes.utils.ImageStorageUtils;
+import java.io.File;
+import java.io.IOException;
 
 public class NoteActivity extends AppCompatActivity {
     private TextInputEditText editTextTitle;
@@ -66,8 +79,16 @@ public class NoteActivity extends AppCompatActivity {
     private boolean isLoading = false; // Prevent applying sticky styles during load
 
     // Rich Text Toolbar
-    private ImageButton btnBold, btnItalic, btnUnderline, btnTextColor, btnBackendColor;
+    private ImageButton btnBold, btnItalic, btnUnderline, btnTextColor, btnBackendColor, btnCapturePhoto;
     private int manualOverridePosition = -1; // Track where user manually toggled styles
+
+    // Photo Capture / Gallery State
+    private ActivityResultLauncher<Uri> takePictureLauncher;
+    private ActivityResultLauncher<String> pickImageLauncher;
+    private String pendingCameraRelativePath;
+    private boolean needsRestoreOnResume = false;
+    private float photoTouchDownX = 0f;
+    private float photoTouchDownY = 0f;
 
     // Refer To State
     private String pendingReferToReference;
@@ -88,16 +109,27 @@ public class NoteActivity extends AppCompatActivity {
 
         database = AppDatabase.getDatabase(this);
 
+        initPhotoLaunchers();
         initViews();
         initializeHighlightColors(); // Initialize colors
         loadSettings();
 
+        if (savedInstanceState != null) {
+            pendingCameraRelativePath = savedInstanceState.getString("pending_camera_path");
+        }
+
         if (savedInstanceState != null && savedInstanceState.containsKey("current_note")) {
             currentNote = (Note) savedInstanceState.getSerializable("current_note");
             isNewNote = false; // Restored state means it's not a fresh "new" note
+            needsRestoreOnResume = true;
         } else {
             checkIntentData();
         }
+
+        // Purge any abandoned temp camera/gallery staging files older than 1 hour
+        final android.content.Context appContext = getApplicationContext();
+        AppExecutors.getInstance().diskIO().execute(() ->
+                ImageStorageUtils.cleanupStaleTempFiles(appContext));
 
         initializeBibleVersions();
         setupVersionSwitcher();
@@ -133,10 +165,13 @@ public class NoteActivity extends AppCompatActivity {
         btnUnderline = findViewById(R.id.btnUnderline);
         btnTextColor = findViewById(R.id.btnTextColor);
         btnBackendColor = findViewById(R.id.btnBackendColor);
+        btnCapturePhoto = findViewById(R.id.btnCapturePhoto);
 
         setupFormattingButtons();
         setupStickyFormatting();
         setupSelectionListener();
+        setupInlineImageClickListener();
+        btnCapturePhoto.setOnClickListener(v -> showPhotoSourceSheet());
 
         // Setup Refer To Listener
         editTextContent.setOnReferToListener((text, start, end) -> {
@@ -393,7 +428,7 @@ public class NoteActivity extends AppCompatActivity {
                         isLoading = true; // [FIX] Disable sticky logic during load
                         try {
                             if (com.simplenotes.utils.RichTextUtils.isJson(content)) {
-                                CharSequence clean = com.simplenotes.utils.RichTextUtils.fromJson(content);
+                                CharSequence clean = com.simplenotes.utils.RichTextUtils.fromJson(content, this);
                                 // [FIX] Re-inject markers for editing compatibility
                                 if (clean instanceof android.text.Spannable) {
                                     editTextContent.setText(reinjectMarkers((android.text.Spannable) clean));
@@ -411,6 +446,7 @@ public class NoteActivity extends AppCompatActivity {
                         }
                     }
                     applyVerseStyling();
+                    refreshInlineImagesAsync();
                     setTitle(R.string.edit_note);
                 }
             } else {
@@ -1381,24 +1417,24 @@ public class NoteActivity extends AppCompatActivity {
         android.text.Editable text = editTextContent.getText();
         String content = text.toString();
 
-        // 0. AUTO-MIGRATION: Fix Legacy Closers
+        // 0. AUTO-MIGRATION: Fix Legacy Closers in-place so existing spans (including images) are preserved
         java.util.regex.Matcher migrationMatcher = java.util.regex.Pattern.compile("\u200C(?![{])").matcher(content);
-        if (migrationMatcher.find()) {
-            String cleanContent = migrationMatcher.replaceAll("\u200D");
-            if (!cleanContent.equals(content)) {
-                int selectionStart = editTextContent.getSelectionStart();
-                int selectionEnd = editTextContent.getSelectionEnd();
-
-                editTextContent.setText(cleanContent);
-                try {
-                    int len = editTextContent.length();
-                    editTextContent.setSelection(Math.min(selectionStart, len), Math.min(selectionEnd, len));
-                } catch (Exception e) {
-                    android.util.Log.w("NoteActivity", "Could not restore cursor after migration", e);
+        java.util.List<int[]> legacyRanges = new java.util.ArrayList<>();
+        while (migrationMatcher.find()) {
+            legacyRanges.add(new int[] { migrationMatcher.start(), migrationMatcher.end() });
+        }
+        if (!legacyRanges.isEmpty()) {
+            boolean prevTyping = isTyping;
+            isTyping = true;
+            try {
+                for (int i = legacyRanges.size() - 1; i >= 0; i--) {
+                    int[] range = legacyRanges.get(i);
+                    text.replace(range[0], range[1], "\u200D");
                 }
-                applyStyling();
-                return;
+            } finally {
+                isTyping = prevTyping;
             }
+            content = text.toString();
         }
 
         // 1. Clear ONLY Auto Spans (Leave user's Bold/Italic/Color intact)
@@ -1503,20 +1539,21 @@ public class NoteActivity extends AppCompatActivity {
         super.onResume();
         loadSettings();
 
-        // Restore exact JSON state (including hidden markers) from currentNote.
-        // currentNote is populated from onSaveInstanceState on rotation,
-        // so this correctly restores verse/highlight markers that would be lost
-        // if we relied on Android's default View state restoration (which uses HTML).
-        if (currentNote != null && editTextContent != null) {
+        // Restore exact JSON state (including hidden markers) ONLY after process recreation/rotation.
+        // Skipping redundant reloads on normal onResume() avoids re-decoding photos,
+        // resetting cursor position, or racing with newly captured images.
+        if (needsRestoreOnResume && currentNote != null && editTextContent != null) {
+            needsRestoreOnResume = false;
             String jsonContent = currentNote.getContent();
             if (com.simplenotes.utils.RichTextUtils.isJson(jsonContent)) {
                 isLoading = true;
                 try {
-                    android.text.Spannable restored = com.simplenotes.utils.RichTextUtils.fromJson(jsonContent);
+                    android.text.Spannable restored = com.simplenotes.utils.RichTextUtils.fromJson(jsonContent, this);
                     editTextContent.setText(restored);
                 } finally {
                     isLoading = false;
                 }
+                refreshInlineImagesAsync();
             }
         }
 
@@ -1529,6 +1566,9 @@ public class NoteActivity extends AppCompatActivity {
     @Override
     protected void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
+        if (pendingCameraRelativePath != null) {
+            outState.putString("pending_camera_path", pendingCameraRelativePath);
+        }
         if (currentNote != null) {
             currentNote.setTitle(editTextTitle.getText().toString().trim());
 
@@ -1561,7 +1601,10 @@ public class NoteActivity extends AppCompatActivity {
         String title = editTextTitle.getText().toString().trim();
 
         // 1. Clone the text so we don't mess up the editor state
-        SpannableStringBuilder ssb = new SpannableStringBuilder(editTextContent.getText());
+        android.text.Editable currentEditable = editTextContent.getText();
+        if (currentEditable == null)
+            return;
+        SpannableStringBuilder ssb = new SpannableStringBuilder(currentEditable);
         SpannableStringBuilder cleanSsb = new SpannableStringBuilder(ssb);
 
         // 2. Remove text covered by HiddenSpan (Markers)
@@ -1685,5 +1728,397 @@ public class NoteActivity extends AppCompatActivity {
                 editTextContent.getPaint().setUnderlineText(true);
             }
         }
+    }
+
+    // ─── Inline Photos (Camera & Gallery) ─────────────────────────────────────
+
+    private void initPhotoLaunchers() {
+        takePictureLauncher = registerForActivityResult(
+                new ActivityResultContracts.TakePicture(),
+                success -> {
+                    final String tempRelPath = pendingCameraRelativePath;
+                    pendingCameraRelativePath = null;
+                    if (tempRelPath == null) {
+                        return;
+                    }
+                    if (!success) {
+                        AppExecutors.getInstance().diskIO().execute(() ->
+                                ImageStorageUtils.deleteImageFile(getApplicationContext(), tempRelPath));
+                        return;
+                    }
+                    AppExecutors.getInstance().diskIO().execute(() -> {
+                        File tempFile = ImageStorageUtils.resolveSafeFile(getApplicationContext(), tempRelPath);
+                        if (tempFile == null || !tempFile.exists()) {
+                            AppExecutors.getInstance().mainThread().execute(() ->
+                                    Toast.makeText(NoteActivity.this, "Captured photo not found", Toast.LENGTH_SHORT).show());
+                            return;
+                        }
+                        try {
+                            String savedRelPath = ImageStorageUtils.processAndSaveFile(getApplicationContext(), tempFile);
+                            tempFile.delete();
+                            AppExecutors.getInstance().mainThread().execute(() -> showPhotoConfirmDialog(savedRelPath));
+                        } catch (IOException e) {
+                            tempFile.delete();
+                            android.util.Log.e("NoteActivity", "Failed to process captured photo", e);
+                            AppExecutors.getInstance().mainThread().execute(() ->
+                                    Toast.makeText(NoteActivity.this, "Failed to save photo", Toast.LENGTH_SHORT).show());
+                        }
+                    });
+                });
+
+        pickImageLauncher = registerForActivityResult(
+                new ActivityResultContracts.GetContent(),
+                uri -> {
+                    if (uri == null) {
+                        return;
+                    }
+                    AppExecutors.getInstance().diskIO().execute(() -> {
+                        try {
+                            String savedRelPath = ImageStorageUtils.processAndSaveUri(getApplicationContext(), uri);
+                            AppExecutors.getInstance().mainThread().execute(() -> showPhotoConfirmDialog(savedRelPath));
+                        } catch (IOException e) {
+                            android.util.Log.e("NoteActivity", "Failed to process gallery image", e);
+                            AppExecutors.getInstance().mainThread().execute(() ->
+                                    Toast.makeText(NoteActivity.this, "Failed to load selected photo", Toast.LENGTH_SHORT).show());
+                        }
+                    });
+                });
+    }
+
+    private void showPhotoSourceSheet() {
+        BottomSheetDialog sheet = new BottomSheetDialog(this);
+        View view = getLayoutInflater().inflate(R.layout.dialog_photo_source, null);
+        view.findViewById(R.id.optionCamera).setOnClickListener(v -> {
+            sheet.dismiss();
+            launchCamera();
+        });
+        view.findViewById(R.id.optionGallery).setOnClickListener(v -> {
+            sheet.dismiss();
+            launchGallery();
+        });
+        sheet.setContentView(view);
+        sheet.show();
+    }
+
+    private void launchCamera() {
+        File tempFile = null;
+        try {
+            tempFile = ImageStorageUtils.createTempCameraFile(this);
+            pendingCameraRelativePath = ImageStorageUtils.toRelativePath(tempFile);
+            Uri photoUri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", tempFile);
+            takePictureLauncher.launch(photoUri);
+        } catch (Exception e) {
+            if (tempFile != null && tempFile.exists()) {
+                tempFile.delete();
+            }
+            pendingCameraRelativePath = null;
+            android.util.Log.e("NoteActivity", "Unable to launch camera", e);
+            Toast.makeText(this, "Unable to open camera", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void launchGallery() {
+        try {
+            pickImageLauncher.launch("image/*");
+        } catch (Exception e) {
+            android.util.Log.e("NoteActivity", "Unable to launch gallery", e);
+            Toast.makeText(this, "Unable to open gallery", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showPhotoConfirmDialog(String relativePath) {
+        final android.content.Context appContext = getApplicationContext();
+        if (isFinishing() || isDestroyed()) {
+            AppExecutors.getInstance().diskIO().execute(() ->
+                    ImageStorageUtils.deleteImageFile(appContext, relativePath));
+            return;
+        }
+
+        // Decode preview bitmap off the main thread to avoid UI jank/ANR
+        AppExecutors.getInstance().diskIO().execute(() -> {
+            final Bitmap bitmap = ImageStorageUtils.loadPreviewBitmap(appContext, relativePath, 1080);
+            AppExecutors.getInstance().mainThread().execute(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    AppExecutors.getInstance().diskIO().execute(() ->
+                            ImageStorageUtils.deleteImageFile(appContext, relativePath));
+                    return;
+                }
+                if (bitmap == null) {
+                    AppExecutors.getInstance().diskIO().execute(() ->
+                            ImageStorageUtils.deleteImageFile(appContext, relativePath));
+                    Toast.makeText(NoteActivity.this, "Could not preview photo", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+
+                View dialogView = getLayoutInflater().inflate(R.layout.dialog_photo_preview, null);
+                ImageView preview = dialogView.findViewById(R.id.imageViewPreview);
+                MaterialButton btnCancel = dialogView.findViewById(R.id.btnPreviewNegative);
+                MaterialButton btnAdd = dialogView.findViewById(R.id.btnPreviewPositive);
+
+                btnCancel.setText("Cancel");
+                btnAdd.setText("Add Photo");
+                preview.setImageBitmap(bitmap);
+
+                final boolean[] added = { false };
+                AlertDialog dialog = new AlertDialog.Builder(NoteActivity.this)
+                        .setView(dialogView)
+                        .setCancelable(true)
+                        .create();
+
+                btnCancel.setOnClickListener(v -> dialog.dismiss());
+                btnAdd.setOnClickListener(v -> {
+                    added[0] = true;
+                    dialog.dismiss();
+                    insertPhotoAtCursor(relativePath);
+                });
+                dialog.setOnDismissListener(d -> {
+                    preview.setImageDrawable(null);
+                    if (!added[0]) {
+                        AppExecutors.getInstance().diskIO().execute(() ->
+                                ImageStorageUtils.deleteImageFile(appContext, relativePath));
+                    }
+                });
+                dialog.show();
+            });
+        });
+    }
+
+    private int getEditorMaxImageWidthPx() {
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        float density = getResources().getDisplayMetrics().density;
+        return Math.min(1080, Math.max(240, screenW - Math.round(96f * density)));
+    }
+
+    private void insertPhotoAtCursor(String relativePath) {
+        android.text.Editable editable = editTextContent.getText();
+        if (editable == null) {
+            return;
+        }
+
+        int maxWidth = getEditorMaxImageWidthPx();
+        Drawable drawable = ImageStorageUtils.getCachedDrawableForEditor(this, relativePath, maxWidth);
+        boolean needsAsyncLoad = (drawable == null);
+        if (needsAsyncLoad) {
+            drawable = ImageStorageUtils.createLoadingPlaceholderDrawable(maxWidth);
+        }
+
+        int rawStart = Math.max(0, editTextContent.getSelectionStart());
+        int rawEnd = Math.max(0, editTextContent.getSelectionEnd());
+        int start = Math.min(rawStart, rawEnd);
+        int end = Math.max(rawStart, rawEnd);
+
+        boolean prevTyping = isTyping;
+        isTyping = true;
+        try {
+            if (start != end && end <= editable.length()) {
+                editable.delete(start, end);
+            }
+            int insertPos = Math.min(start, editable.length());
+            if (insertPos > 0 && editable.charAt(insertPos - 1) != '\n') {
+                editable.insert(insertPos, "\n");
+                insertPos++;
+            }
+            editable.insert(insertPos, String.valueOf(ImageStorageUtils.OBJECT_REPLACEMENT_CHAR));
+            editable.setSpan(new NoteImageSpan(drawable, relativePath),
+                    insertPos, insertPos + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            int afterImg = insertPos + 1;
+            editable.insert(afterImg, "\n");
+            editTextContent.setSelection(Math.min(afterImg + 1, editable.length()));
+        } finally {
+            isTyping = prevTyping;
+        }
+
+        saveNote();
+        if (needsAsyncLoad) {
+            refreshInlineImagesAsync();
+        }
+    }
+
+    private void refreshInlineImagesAsync() {
+        final android.text.Editable editable = editTextContent.getText();
+        if (editable == null || editable.length() == 0) {
+            return;
+        }
+        final NoteImageSpan[] spans = editable.getSpans(0, editable.length(), NoteImageSpan.class);
+        if (spans == null || spans.length == 0) {
+            return;
+        }
+        final int maxWidth = getEditorMaxImageWidthPx();
+        final android.content.Context appContext = getApplicationContext();
+        final java.util.List<NoteImageSpan> toLoad = new java.util.ArrayList<>();
+        for (NoteImageSpan span : spans) {
+            if (ImageStorageUtils.getCachedDrawableForEditor(appContext, span.getRelativePath(), maxWidth) == null) {
+                toLoad.add(span);
+            }
+        }
+        if (toLoad.isEmpty()) {
+            return;
+        }
+        AppExecutors.getInstance().diskIO().execute(() -> {
+            for (NoteImageSpan span : toLoad) {
+                final String relPath = span.getRelativePath();
+                final Drawable loaded = ImageStorageUtils.loadDrawableForEditor(appContext, relPath, maxWidth);
+                AppExecutors.getInstance().mainThread().execute(() -> {
+                    if (isFinishing() || isDestroyed() || editTextContent == null) {
+                        return;
+                    }
+                    android.text.Editable current = editTextContent.getText();
+                    if (current == null) {
+                        return;
+                    }
+                    int start = current.getSpanStart(span);
+                    int end = current.getSpanEnd(span);
+                    if (start >= 0 && end > start && end <= current.length()) {
+                        boolean prevTyping = isTyping;
+                        isTyping = true;
+                        try {
+                            current.removeSpan(span);
+                            current.setSpan(new NoteImageSpan(loaded, relPath),
+                                    start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                        } finally {
+                            isTyping = prevTyping;
+                        }
+                        editTextContent.requestLayout();
+                        editTextContent.invalidate();
+                    }
+                });
+            }
+        });
+    }
+
+    private void setupInlineImageClickListener() {
+        final float tapSlopPx = 16f * getResources().getDisplayMetrics().density;
+        editTextContent.setOnTouchListener((v, event) -> {
+            if (event.getAction() == MotionEvent.ACTION_DOWN) {
+                photoTouchDownX = event.getX();
+                photoTouchDownY = event.getY();
+                return false;
+            }
+            if (event.getAction() == MotionEvent.ACTION_UP) {
+                float dx = Math.abs(event.getX() - photoTouchDownX);
+                float dy = Math.abs(event.getY() - photoTouchDownY);
+                if (dx <= tapSlopPx && dy <= tapSlopPx) {
+                    NoteImageSpan tapped = findTappedImageSpan(event.getX(), event.getY());
+                    if (tapped != null) {
+                        showPhotoViewerDialog(tapped);
+                        return true;
+                    }
+                }
+            }
+            return false;
+        });
+    }
+
+    private NoteImageSpan findTappedImageSpan(float touchX, float touchY) {
+        android.text.Layout layout = editTextContent.getLayout();
+        android.text.Editable editable = editTextContent.getText();
+        if (layout == null || editable == null || editable.length() == 0) {
+            return null;
+        }
+
+        int x = (int) touchX - editTextContent.getTotalPaddingLeft() + editTextContent.getScrollX();
+        int y = (int) touchY - editTextContent.getTotalPaddingTop() + editTextContent.getScrollY();
+        if (x < 0 || y < 0) {
+            return null;
+        }
+
+        int line = layout.getLineForVertical(y);
+        if (line < 0 || line >= layout.getLineCount()) {
+            return null;
+        }
+        if (y < layout.getLineTop(line) || y > layout.getLineBottom(line)) {
+            return null;
+        }
+        if (x > layout.getLineRight(line)) {
+            return null;
+        }
+
+        int offset = layout.getOffsetForHorizontal(line, x);
+        NoteImageSpan[] spans = editable.getSpans(offset, offset, NoteImageSpan.class);
+        if (spans.length > 0) {
+            return spans[0];
+        }
+        if (offset > 0) {
+            spans = editable.getSpans(offset - 1, offset, NoteImageSpan.class);
+            if (spans.length > 0) {
+                return spans[0];
+            }
+        }
+        return null;
+    }
+
+    private void showPhotoViewerDialog(NoteImageSpan span) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        final String relativePath = span.getRelativePath();
+        final android.content.Context appContext = getApplicationContext();
+
+        // Decode viewer bitmap off the main thread
+        AppExecutors.getInstance().diskIO().execute(() -> {
+            final Bitmap bitmap = ImageStorageUtils.loadPreviewBitmap(appContext, relativePath, 1280);
+            AppExecutors.getInstance().mainThread().execute(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                View dialogView = getLayoutInflater().inflate(R.layout.dialog_photo_preview, null);
+                ImageView preview = dialogView.findViewById(R.id.imageViewPreview);
+                MaterialButton btnClose = dialogView.findViewById(R.id.btnPreviewNegative);
+                MaterialButton btnDelete = dialogView.findViewById(R.id.btnPreviewPositive);
+
+                btnClose.setText("Close");
+                btnDelete.setText("Delete");
+
+                if (bitmap != null) {
+                    preview.setImageBitmap(bitmap);
+                } else {
+                    preview.setImageDrawable(span.getDrawable());
+                }
+
+                AlertDialog dialog = new AlertDialog.Builder(NoteActivity.this)
+                        .setView(dialogView)
+                        .setCancelable(true)
+                        .create();
+
+                btnClose.setOnClickListener(v -> dialog.dismiss());
+                btnDelete.setOnClickListener(v -> {
+                    dialog.dismiss();
+                    removeInlineImage(span);
+                });
+                dialog.setOnDismissListener(d -> preview.setImageDrawable(null));
+                dialog.show();
+            });
+        });
+    }
+
+    private void removeInlineImage(NoteImageSpan span) {
+        android.text.Editable editable = editTextContent.getText();
+        if (editable == null) {
+            return;
+        }
+        int start = editable.getSpanStart(span);
+        int end = editable.getSpanEnd(span);
+        if (start < 0 || end <= start || end > editable.length()) {
+            return;
+        }
+        String relativePath = span.getRelativePath();
+        final android.content.Context appContext = getApplicationContext();
+
+        boolean prevTyping = isTyping;
+        isTyping = true;
+        try {
+            editable.removeSpan(span);
+            int delEnd = end;
+            if (delEnd < editable.length() && editable.charAt(delEnd) == '\n') {
+                delEnd++;
+            }
+            editable.delete(start, delEnd);
+        } finally {
+            isTyping = prevTyping;
+        }
+
+        AppExecutors.getInstance().diskIO().execute(() ->
+                ImageStorageUtils.deleteImageFile(appContext, relativePath));
+        saveNote();
     }
 }

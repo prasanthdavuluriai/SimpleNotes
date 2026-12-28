@@ -147,6 +147,10 @@ public class NotesListActivity extends AppCompatActivity {
     }
 
     private void deleteNoteWithUndo(Note note) {
+        final android.content.Context appContext = getApplicationContext();
+        final List<String> imagePaths = com.simplenotes.utils.ImageStorageUtils
+                .extractImagePathsFromJson(note.getContent());
+
         // Optimistically remove from UI
         allNotes.remove(note);
         filterNotes(editTextSearch.getText().toString().trim());
@@ -162,10 +166,12 @@ public class NotesListActivity extends AppCompatActivity {
                 .addCallback(new Snackbar.Callback() {
                     @Override
                     public void onDismissed(Snackbar snackbar, int event) {
-                        // Committed — only actually delete from DB if user did NOT undo
+                        // Committed — only actually delete from DB & disk if user did NOT undo
                         if (event != DISMISS_EVENT_ACTION) {
-                            AppExecutors.getInstance().diskIO().execute(() ->
-                                    database.noteDao().delete(note));
+                            AppExecutors.getInstance().diskIO().execute(() -> {
+                                database.noteDao().delete(note);
+                                com.simplenotes.utils.ImageStorageUtils.deleteImages(appContext, imagePaths);
+                            });
                         }
                     }
                 })

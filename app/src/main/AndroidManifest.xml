@@ -23,6 +23,7 @@
             android:name=".NoteActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize"
             android:parentActivityName=".NotesListActivity" />
 
         <activity

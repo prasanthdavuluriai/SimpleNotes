@@ -1,13 +1,18 @@
 package com.simplenotes.utils;
 
+import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.text.Spannable;
 import android.text.SpannableString;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.StyleSpan;
 import android.text.style.UnderlineSpan;
 
+import com.simplenotes.NoteImageSpan;
 import com.simplenotes.RoundedHighlighterSpan;
+
+import java.util.List;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -131,5 +136,34 @@ public class RichTextUtilsTest {
         assertEquals(1, spans.length);
         assertEquals(0, output.getSpanStart(spans[0]));
         assertEquals(3, output.getSpanEnd(spans[0]));
+    }
+
+    @Test
+    public void testRoundTrip_InlineImageSpanAndPathExtraction() {
+        String path = "note_images/sample-photo.jpg";
+        SpannableString input = new SpannableString("Before\n" + ImageStorageUtils.OBJECT_REPLACEMENT_CHAR + "\nAfter");
+        ColorDrawable drawable = new ColorDrawable(Color.TRANSPARENT);
+        drawable.setBounds(0, 0, 10, 10);
+        input.setSpan(new NoteImageSpan(drawable, path), 7, 8, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+        String json = RichTextUtils.toJson(input);
+        Spannable output = RichTextUtils.fromJson(json, null);
+
+        NoteImageSpan[] imageSpans = output.getSpans(0, output.length(), NoteImageSpan.class);
+        assertEquals(1, imageSpans.length);
+        assertEquals(path, imageSpans[0].getRelativePath());
+        assertEquals(7, output.getSpanStart(imageSpans[0]));
+        assertEquals(8, output.getSpanEnd(imageSpans[0]));
+
+        List<String> extracted = ImageStorageUtils.extractImagePathsFromJson(json);
+        assertEquals(1, extracted.size());
+        assertEquals(path, extracted.get(0));
+    }
+
+    @Test
+    public void testCalculateInSampleSize() {
+        assertEquals(1, ImageStorageUtils.calculateInSampleSize(800, 600, 1280, 1280));
+        assertEquals(2, ImageStorageUtils.calculateInSampleSize(4000, 3000, 1280, 1280));
+        assertEquals(4, ImageStorageUtils.calculateInSampleSize(8000, 6000, 1000, 1000));
     }
 }
