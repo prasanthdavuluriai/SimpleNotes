@@ -215,7 +215,7 @@ public class SettingsActivity extends AppCompatActivity {
         btnRestoreDrive.setOnClickListener(v -> confirmDriveRestore());
         btnImportLocalBackup.setOnClickListener(v -> {
             try {
-                importJsonLauncher.launch(new String[] { "application/json", "text/plain", "*/*" });
+                importJsonLauncher.launch(new String[] { "*/*" });
             } catch (Exception e) {
                 Toast.makeText(this, "Unable to open file picker", Toast.LENGTH_SHORT).show();
             }
