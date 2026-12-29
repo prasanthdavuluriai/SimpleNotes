@@ -3,6 +3,7 @@ package com.simplenotes;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.ImageButton;
@@ -23,7 +24,14 @@ import com.google.android.gms.auth.api.signin.GoogleSignInAccount;
 import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.tasks.Task;
 import com.google.android.material.button.MaterialButton;
+import com.google.gson.Gson;
+import com.google.gson.reflect.TypeToken;
 import com.simplenotes.utils.GoogleDriveBackupManager;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 public class SettingsActivity extends AppCompatActivity {
 
@@ -56,6 +64,8 @@ public class SettingsActivity extends AppCompatActivity {
     private int[] textColors;
 
     private ActivityResultLauncher<Intent> driveSignInLauncher;
+    private ActivityResultLauncher<String[]> importJsonLauncher;
+    private MaterialButton btnImportLocalBackup;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -63,6 +73,7 @@ public class SettingsActivity extends AppCompatActivity {
         setContentView(R.layout.activity_settings);
 
         initSignInLauncher();
+        initImportJsonLauncher();
         initColors();
         initViews();
         loadPreferences();
@@ -142,6 +153,7 @@ public class SettingsActivity extends AppCompatActivity {
         btnBackupDrive = findViewById(R.id.btnBackupDrive);
         btnRestoreDrive = findViewById(R.id.btnRestoreDrive);
         progressBarDrive = findViewById(R.id.progressBarDrive);
+        btnImportLocalBackup = findViewById(R.id.btnImportLocalBackup);
 
         findViewById(R.id.layoutSettingFontColor)
                 .setOnClickListener(v -> showColorPicker("Font Color", textColors, textColorIndex, index -> {
@@ -201,6 +213,13 @@ public class SettingsActivity extends AppCompatActivity {
 
         btnBackupDrive.setOnClickListener(v -> performDriveBackup());
         btnRestoreDrive.setOnClickListener(v -> confirmDriveRestore());
+        btnImportLocalBackup.setOnClickListener(v -> {
+            try {
+                importJsonLauncher.launch(new String[] { "application/json", "text/plain", "*/*" });
+            } catch (Exception e) {
+                Toast.makeText(this, "Unable to open file picker", Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     private void updateUI() {
@@ -331,5 +350,72 @@ public class SettingsActivity extends AppCompatActivity {
         result[0] = 0;
         System.arraycopy(original, 0, result, 1, original.length);
         return result;
+    }
+
+    private void initImportJsonLauncher() {
+        importJsonLauncher = registerForActivityResult(
+                new ActivityResultContracts.OpenDocument(),
+                this::importNotesFromJsonUri);
+    }
+
+    private void importNotesFromJsonUri(Uri uri) {
+        if (uri == null) {
+            return;
+        }
+        final android.content.Context appContext = getApplicationContext();
+        setDriveLoading(true);
+        AppExecutors.getInstance().diskIO().execute(() -> {
+            try {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                try (InputStream in = appContext.getContentResolver().openInputStream(uri)) {
+                    if (in == null) {
+                        throw new java.io.IOException("Unable to open selected file");
+                    }
+                    byte[] buffer = new byte[8192];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        baos.write(buffer, 0, read);
+                    }
+                }
+                String json = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                List<Note> importedNotes = new Gson().fromJson(json, new TypeToken<List<Note>>() {}.getType());
+                if (importedNotes == null || importedNotes.isEmpty()) {
+                    AppExecutors.getInstance().mainThread().execute(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        setDriveLoading(false);
+                        Toast.makeText(SettingsActivity.this, "No notes found in selected file", Toast.LENGTH_LONG).show();
+                    });
+                    return;
+                }
+
+                NoteDao dao = AppDatabase.getDatabase(appContext).noteDao();
+                int count = 0;
+                for (Note note : importedNotes) {
+                    if (note == null) continue;
+                    Note existing = dao.getNoteById(note.getId());
+                    if (existing == null || note.getTimestamp() > existing.getTimestamp()) {
+                        dao.insert(note);
+                        count++;
+                    }
+                }
+                final int finalCount = count;
+                AppExecutors.getInstance().mainThread().execute(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    setDriveLoading(false);
+                    Toast.makeText(SettingsActivity.this,
+                            "Imported " + finalCount + " notes from local backup!",
+                            Toast.LENGTH_LONG).show();
+                });
+            } catch (Exception e) {
+                android.util.Log.e("SettingsActivity", "Local JSON import failed", e);
+                AppExecutors.getInstance().mainThread().execute(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    setDriveLoading(false);
+                    Toast.makeText(SettingsActivity.this,
+                            "Import failed: " + (e.getMessage() != null ? e.getMessage() : "Invalid JSON file"),
+                            Toast.LENGTH_LONG).show();
+                });
+            }
+        });
     }
 }

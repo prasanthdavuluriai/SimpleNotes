@@ -252,6 +252,34 @@
                 android:visibility="gone"
                 android:layout_marginTop="8dp" />
 
+            <!-- Divider -->
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:background="#33D4AF37"
+                android:layout_marginTop="16dp"
+                android:layout_marginBottom="16dp" />
+
+            <!-- Section 4: Local Backup Restore -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Local Backup"
+                android:textSize="18sp"
+                android:textColor="@color/bible_gold"
+                android:textStyle="bold"
+                android:layout_marginBottom="8dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnImportLocalBackup"
+                style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Import Notes from JSON"
+                android:textColor="@color/bible_cream"
+                app:strokeColor="@color/bible_gold"
+                app:cornerRadius="8dp" />
+
         </LinearLayout>
     </ScrollView>
 </LinearLayout>
