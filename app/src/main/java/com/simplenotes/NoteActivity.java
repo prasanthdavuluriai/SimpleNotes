@@ -1741,22 +1741,33 @@ public class NoteActivity extends AppCompatActivity {
                     if (tempRelPath == null) {
                         return;
                     }
+                    final android.content.Context appContext = getApplicationContext();
                     if (!success) {
                         AppExecutors.getInstance().diskIO().execute(() ->
-                                ImageStorageUtils.deleteImageFile(getApplicationContext(), tempRelPath));
+                                ImageStorageUtils.deleteImageFile(appContext, tempRelPath));
                         return;
                     }
+                    final int maxWidth = getEditorMaxImageWidthPx();
                     AppExecutors.getInstance().diskIO().execute(() -> {
-                        File tempFile = ImageStorageUtils.resolveSafeFile(getApplicationContext(), tempRelPath);
+                        File tempFile = ImageStorageUtils.resolveSafeFile(appContext, tempRelPath);
                         if (tempFile == null || !tempFile.exists()) {
                             AppExecutors.getInstance().mainThread().execute(() ->
                                     Toast.makeText(NoteActivity.this, "Captured photo not found", Toast.LENGTH_SHORT).show());
                             return;
                         }
                         try {
-                            String savedRelPath = ImageStorageUtils.processAndSaveFile(getApplicationContext(), tempFile);
+                            String savedRelPath = ImageStorageUtils.processAndSaveFile(appContext, tempFile);
                             tempFile.delete();
-                            AppExecutors.getInstance().mainThread().execute(() -> showPhotoConfirmDialog(savedRelPath));
+                            // Pre-warm cache on background thread so the photo renders immediately upon insert
+                            ImageStorageUtils.loadDrawableForEditor(appContext, savedRelPath, maxWidth);
+                            AppExecutors.getInstance().mainThread().execute(() -> {
+                                if (isFinishing() || isDestroyed()) {
+                                    AppExecutors.getInstance().diskIO().execute(() ->
+                                            ImageStorageUtils.deleteImageFile(appContext, savedRelPath));
+                                    return;
+                                }
+                                insertPhotoAtCursor(savedRelPath);
+                            });
                         } catch (IOException e) {
                             tempFile.delete();
                             android.util.Log.e("NoteActivity", "Failed to process captured photo", e);
@@ -1772,10 +1783,21 @@ public class NoteActivity extends AppCompatActivity {
                     if (uri == null) {
                         return;
                     }
+                    final android.content.Context appContext = getApplicationContext();
+                    final int maxWidth = getEditorMaxImageWidthPx();
                     AppExecutors.getInstance().diskIO().execute(() -> {
                         try {
-                            String savedRelPath = ImageStorageUtils.processAndSaveUri(getApplicationContext(), uri);
-                            AppExecutors.getInstance().mainThread().execute(() -> showPhotoConfirmDialog(savedRelPath));
+                            String savedRelPath = ImageStorageUtils.processAndSaveUri(appContext, uri);
+                            // Pre-warm cache on background thread so the photo renders immediately upon insert
+                            ImageStorageUtils.loadDrawableForEditor(appContext, savedRelPath, maxWidth);
+                            AppExecutors.getInstance().mainThread().execute(() -> {
+                                if (isFinishing() || isDestroyed()) {
+                                    AppExecutors.getInstance().diskIO().execute(() ->
+                                            ImageStorageUtils.deleteImageFile(appContext, savedRelPath));
+                                    return;
+                                }
+                                insertPhotoAtCursor(savedRelPath);
+                            });
                         } catch (IOException e) {
                             android.util.Log.e("NoteActivity", "Failed to process gallery image", e);
                             AppExecutors.getInstance().mainThread().execute(() ->
@@ -1824,63 +1846,6 @@ public class NoteActivity extends AppCompatActivity {
             android.util.Log.e("NoteActivity", "Unable to launch gallery", e);
             Toast.makeText(this, "Unable to open gallery", Toast.LENGTH_SHORT).show();
         }
-    }
-
-    private void showPhotoConfirmDialog(String relativePath) {
-        final android.content.Context appContext = getApplicationContext();
-        if (isFinishing() || isDestroyed()) {
-            AppExecutors.getInstance().diskIO().execute(() ->
-                    ImageStorageUtils.deleteImageFile(appContext, relativePath));
-            return;
-        }
-
-        // Decode preview bitmap off the main thread to avoid UI jank/ANR
-        AppExecutors.getInstance().diskIO().execute(() -> {
-            final Bitmap bitmap = ImageStorageUtils.loadPreviewBitmap(appContext, relativePath, 1080);
-            AppExecutors.getInstance().mainThread().execute(() -> {
-                if (isFinishing() || isDestroyed()) {
-                    AppExecutors.getInstance().diskIO().execute(() ->
-                            ImageStorageUtils.deleteImageFile(appContext, relativePath));
-                    return;
-                }
-                if (bitmap == null) {
-                    AppExecutors.getInstance().diskIO().execute(() ->
-                            ImageStorageUtils.deleteImageFile(appContext, relativePath));
-                    Toast.makeText(NoteActivity.this, "Could not preview photo", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-
-                View dialogView = getLayoutInflater().inflate(R.layout.dialog_photo_preview, null);
-                ImageView preview = dialogView.findViewById(R.id.imageViewPreview);
-                MaterialButton btnCancel = dialogView.findViewById(R.id.btnPreviewNegative);
-                MaterialButton btnAdd = dialogView.findViewById(R.id.btnPreviewPositive);
-
-                btnCancel.setText("Cancel");
-                btnAdd.setText("Add Photo");
-                preview.setImageBitmap(bitmap);
-
-                final boolean[] added = { false };
-                AlertDialog dialog = new AlertDialog.Builder(NoteActivity.this)
-                        .setView(dialogView)
-                        .setCancelable(true)
-                        .create();
-
-                btnCancel.setOnClickListener(v -> dialog.dismiss());
-                btnAdd.setOnClickListener(v -> {
-                    added[0] = true;
-                    dialog.dismiss();
-                    insertPhotoAtCursor(relativePath);
-                });
-                dialog.setOnDismissListener(d -> {
-                    preview.setImageDrawable(null);
-                    if (!added[0]) {
-                        AppExecutors.getInstance().diskIO().execute(() ->
-                                ImageStorageUtils.deleteImageFile(appContext, relativePath));
-                    }
-                });
-                dialog.show();
-            });
-        });
     }
 
     private int getEditorMaxImageWidthPx() {
